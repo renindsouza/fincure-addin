@@ -17,22 +17,34 @@
     box.id = "srcBox"; box.className = "card";
     box.innerHTML = `<div class="cardTitle">What makes up a Cash Flow amount?</div>
       <div style="font-size:12px;color:#4b5563">Click an amount on the <b>Cash Flow</b> sheet, then press Show source. The sheet it comes from opens, filtered to just those rows.</div>
-      <div class="row"><button id="srcGo" class="primary" style="margin-left:0">Show source</button><button id="srcClear" class="ghost small">Clear filters</button></div>
+      <label style="font-weight:400;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="srcClick" checked> Drill on click – clicking an amount opens its source</label>
+      <div class="row"><button id="srcGo" class="primary" style="margin-left:0">Show source</button><button id="srcBack" class="ghost small">Back to Cash Flow</button></div>
       <div id="srcOut" style="margin-top:8px;font-size:12px"></div>`;
-    const anchor = el("inputBox"); anchor.parentNode.insertBefore(box, anchor);
-    el("srcGo").onclick = () => run().catch(e => out(`<span style="color:#b91c1c">${e.message}</span>`));
-    el("srcClear").onclick = () => clearAll().catch(e => out(e.message));
+    const rec = document.createElement("section");
+    rec.className = "card";
+    rec.innerHTML = `<div class="cardTitle">Recurring items</div>
+      <div style="font-size:12px;color:#4b5563">Writes every upcoming salary, rent, retainer… from the <b>Recurring</b> sheet as normal rows on <b>Payments</b> and <b>Receipts</b>, up to the end of the Cash Flow. Rows already there are skipped. Press again when new months come into view.</div>
+      <div class="row"><button id="recGo" class="primary" style="margin-left:0">Create recurring rows</button></div>
+      <div id="recOut" style="margin-top:8px;font-size:12px"></div>`;
+    const anchor = el("inputBox"); anchor.parentNode.insertBefore(box, anchor); anchor.parentNode.insertBefore(rec, anchor);
+    el("srcGo").onclick = () => run(false).catch(e => out(`<span style="color:#b91c1c">${e.message}</span>`));
+    el("srcBack").onclick = () => clearAll().catch(e => out(e.message));
+    el("recGo").onclick = () => genRecurring().catch(e => { el("recOut").innerHTML = `<span style="color:#b91c1c">${e.message}</span>`; });
+    hookClick();
   }
   const out = h => { el("srcOut").innerHTML = h; };
 
-  async function run() {
+  let LAST_CELL = null;
+  async function run(fromClick) {
     await Excel.run(async ctx => {
-      const cell = ctx.workbook.getActiveCell(); cell.load("rowIndex,columnIndex"); cell.worksheet.load("name");
+      const cell = ctx.workbook.getActiveCell(); cell.load("rowIndex,columnIndex,address"); cell.worksheet.load("name");
       const bt = ctx.workbook.names.getItem("BankTo").getRange(); bt.load("values");
       await ctx.sync();
       if (cell.worksheet.name !== "Cash Flow") return out("Click an amount on the <b>Cash Flow</b> sheet first.");
       const r = cell.rowIndex + 1, c = cell.columnIndex + 1;
+      if (fromClick && (c < 3 || r < 7 || r > 35 || r === 18 || r === 19)) return;
       if (c < 3) return out("Click an amount (a date column), not the line name.");
+      LAST_CELL = cell.address;
       const cf = ctx.workbook.worksheets.getItem("Cash Flow");
       const lab = cf.getCell(r - 1, 0); lab.load("values");
       const dt = cf.getCell(2, c - 1); dt.load("values");
@@ -50,6 +62,14 @@
       el("srcOut").querySelectorAll("button[data-i]").forEach(b => b.onclick = () => show(SOURCES[+b.dataset.i]).catch(e => out(e.message)));
       if (SOURCES.length === 1) await show(SOURCES[0]);
     });
+  }
+  function hookClick() {
+    if (!Office.context.requirements.isSetSupported("ExcelApi", "1.10")) { el("srcClick").parentNode.style.display = "none"; return; }
+    Excel.run(async ctx => {
+      const ws = ctx.workbook.worksheets.getItem("Cash Flow");
+      ws.onSingleClicked.add(async () => { if (el("srcClick").checked) { try { await run(true); } catch (e) { out(e.message); } } });
+      await ctx.sync();
+    }).catch(() => { el("srcClick").parentNode.style.display = "none"; });
   }
 
   async function readCols(ctx, sheet, first, last, cols) {
@@ -152,10 +172,48 @@
       }
       const fs = ctx.workbook.worksheets.getItemOrNullObject("FS Feed"); await ctx.sync();
       if (!fs.isNullObject) fs.tables.getItemAt(0).clearFilters();
-      ctx.workbook.worksheets.getItem("Cash Flow").activate();
+      const cf = ctx.workbook.worksheets.getItem("Cash Flow"); cf.activate();
+      if (LAST_CELL) { try { cf.getRange(LAST_CELL.split("!").pop()).select(); } catch (e) {} }
       await ctx.sync();
     });
-    out("Filters cleared.");
+    out("Back on the Cash Flow – filters cleared.");
+  }
+
+  async function genRecurring() {
+    el("recOut").textContent = "Working…";
+    await Excel.run(async ctx => {
+      const rd = ctx.workbook.worksheets.getItem("Recurring Dates").getRange("A2:K2401"); rd.load("values");
+      await ctx.sync();
+      const items = rd.values.filter(v => typeof v[0] === "number" && v[0] > 0 && (+v[6] || 0) !== 0);
+      const res = {Payments: 0, Receipts: 0};
+      for (const sheet of ["Payments", "Receipts"]) {
+        const want = items.filter(v => (sheet === "Payments" ? v[2] === "Payment" : v[2] === "Receipt"));
+        if (!want.length) continue;
+        const ws = ctx.workbook.worksheets.getItem(sheet);
+        const a = ws.getRange("A5:A1996"); a.load("values"); const l = ws.getRange("L5:L1996"); l.load("values"); const f = ws.getRange("F5:F1996"); f.load("values");
+        await ctx.sync();
+        const keys = new Set(l.values.map(x => String(x[0] || "")));
+        let last = 0; for (let i = 0; i < a.values.length; i++) if (a.values[i][0] !== "" || f.values[i][0] !== "") last = i + 1;
+        let row = 5 + last;
+        for (const v of want.sort((x, y) => x[0] - y[0])) {
+          const key = String(v[8] || ""); if (!key || keys.has(key)) continue;
+          if (row > 1996) break;
+          ws.getRange(`A${row}:G${row}`).values = [[v[0], v[1], v[3], v[4], v[5], v[6], v[7]]];
+          ws.getRange(`A${row}`).numberFormat = [["dd-mmm-yy"]];
+          ws.getRange(`L${row}`).values = [[key]];
+          keys.add(key); row++; res[sheet]++;
+        }
+        await ctx.sync();
+        if (res[sheet]) {
+          const sortRange = ws.getRange(`A5:M${row - 1}`);
+          sortRange.sort.apply([{key: 0, ascending: true}], false, false);
+          await ctx.sync();
+        }
+      }
+      el("recOut").innerHTML = (res.Payments || res.Receipts)
+        ? `Added <b>${res.Payments}</b> row(s) to Payments and <b>${res.Receipts}</b> to Receipts. Edit or tick them there like any other row.`
+        : "Nothing new – every upcoming recurring date is already on Payments / Receipts.";
+    });
   }
 
   if (typeof Office !== "undefined") Office.onReady(async info => {
