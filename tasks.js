@@ -1,0 +1,285 @@
+/* Fincure pane – Cash Flow "tasks" view: Overdue / Today / Tomorrow / Next 7 days from Payments, Personal Payments and Receipts.
+   Loaded last; lays the Cash Flow pane out as tabs (Tasks · Add · Source). */
+"use strict";
+(function () {
+  const SHEETS = [["Receipts", 2000, "in"], ["Payments", 1996, "out"], ["Personal Payments", 1996, "pers"]];
+  const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const wd = s => ((s - 1) % 7 + 7) % 7;                       // 0 Sun … 6 Sat (Excel serial)
+  const isWknd = s => wd(s) === 0 || wd(s) === 6;
+  const nextWork = s => { let n = s + 1; while (isWknd(n)) n++; return n; };
+  const prevWork = s => { let n = s - 1; while (isWknd(n)) n--; return n; };
+  const dlab = s => fromSerial(s).toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short"});
+  const tS = () => serial(todayD());
+  const LSKEY = "fincureCF.changes";
+  let ITEMS = [], BANKTO = null, BUSY = false, toastT = null;
+
+  /* ---------- read ---------- */
+  async function loadTasks() {
+    const t = tS(), until = t + 7;
+    await Excel.run(async ctx => {
+      const rs = [];
+      for (const [s, last] of SHEETS) {
+        const w = ctx.workbook.worksheets.getItemOrNullObject(s); await ctx.sync();
+        if (w.isNullObject) { rs.push(null); continue; }
+        const r = w.getRange(`A5:O${last}`); r.load("values"); rs.push(r);
+      }
+      const bt = ctx.workbook.names.getItemOrNullObject("BankTo"); await ctx.sync();
+      let btr = null; if (!bt.isNullObject) { btr = bt.getRange(); btr.load("values"); }
+      await ctx.sync();
+      BANKTO = btr && typeof btr.values[0][0] === "number" ? btr.values[0][0] : null;
+      ITEMS = [];
+      SHEETS.forEach(([s, , kind], k) => { if (rs[k]) rs[k].values.forEach((v, i) => {
+        const a = v[0]; if (typeof a !== "number" || !(+v[5] > 0)) return;
+        if (String(v[10]).trim() !== "" || String(v[14]) === "In bank") return;      // ticked or already in the bank
+        if (a > until) return;
+        if (kind === "pers" && a < t) return;                                         // personal bills: not carried as overdue
+        if (kind === "out" && String(v[1]) === "Personal" && a < t) return;
+        ITEMS.push({sheet: s, row: 5 + i, kind, date: a, ent: String(v[1] || ""), cat: String(v[2] || ""), payee: String(v[3] || ""),
+          det: String(v[4] || ""), amt: +v[5], mode: String(v[6] || ""), bank: String(v[8] || ""), key: String(v[11] || "")});
+      }); });
+    });
+    ITEMS.sort((x, y) => x.date - y.date || (x.kind === "in" ? -1 : 1) - (y.kind === "in" ? -1 : 1) || y.amt - x.amt);
+    render();
+  }
+
+  /* ---------- draw ---------- */
+  function card(it, i) {
+    const t = tS(), sign = it.kind === "in" ? "+" : "−";
+    const late = it.date < t ? `<span class="late">${t - it.date} day${t - it.date > 1 ? "s" : ""} late</span>` : "";
+    const pers = it.kind === "pers" ? `<span class="tag">Personal</span>` : "";
+    const sub = [it.cat, it.det].filter(Boolean).join(" – ");
+    const where = `${it.sheet} row ${it.row}${it.mode ? " · " + it.mode : ""}${it.bank ? " · " + it.bank : ""}`;
+    const y = prevWork(t);
+    return `<div class="task ${it.kind}" data-i="${i}">
+      <div class="tt" data-a="goto" title="Show the row">${esc(it.payee || it.cat)}</div>
+      <div class="amt ${it.kind}">${sign}${money(it.amt)}</div>
+      <div class="ts">${esc(sub).slice(0, 110)}${sub ? "<br>" : ""}${esc(where)}</div>
+      <div class="acts">
+        <button class="btn done-main" data-a="done">✓ ${it.kind === "in" ? "Received" : "Paid"} today</button>
+        <button class="btn post" data-a="tom" title="Move to the next working day">→ ${esc(dlab(nextWork(Math.max(t, it.date))))}</button>
+        ${late}${pers}
+        <details class="more"><summary title="More">⋯</summary><div class="menu">
+          <div class="mr"><button class="btn" data-a="yest">Done ${esc(dlab(y))}</button></div>
+          <div class="mr">Done on <input type="date" class="dOn" value="${iso(todayD())}"><button class="btn" data-a="on">Done</button></div>
+          <div class="mr">Actual amount <input class="num aAmt" inputmode="decimal" placeholder="${money(it.amt)}"><span class="hint">(used with any Done)</span></div>
+          <div class="mr">Move <input class="days nDays" type="number" min="1" max="365" value="2"> days <button class="btn post" data-a="plus">Move</button></div>
+          <div class="mr">Move to <input type="date" class="dTo"><button class="btn post" data-a="to">Move</button></div>
+        </div></details>
+      </div></div>`;
+  }
+  function ghost(u) {
+    const k = u.task, moved = !k.done;
+    const badge = moved ? `Moved → ${dlab(k.nd)}` : `Done ${dlab(k.nd)}`;
+    return `<div class="task ${k.kind} done${moved ? " moved" : ""}" data-u="${UNDO.indexOf(u)}">
+      <div class="tt">${esc(k.payee || k.cat)}</div><div class="amt ${k.kind}">${k.kind === "in" ? "+" : "−"}${money(k.amtNew || k.amt)}</div>
+      <div class="acts"><span class="badge">${badge}</span><button class="btn" data-a="undo">↶ Undo</button></div></div>`;
+  }
+  function render() {
+    const box = $("tkList"); if (!box) return;
+    const t = tS(), tom = nextWork(t);
+    const ghosts = UNDO.filter(u => u.task && u.task.day === iso(todayD()));
+    const secOf = d => d < t ? "over" : d === t ? "today" : d <= tom ? "tom" : "week";
+    const S = {over: [], today: [], tom: [], week: []}, G = {over: [], today: [], tom: [], week: []};
+    ITEMS.forEach((it, i) => S[secOf(it.date)].push([it, i]));
+    ghosts.forEach(u => G[secOf(u.task.date)].push(u));
+    const byDay = (arr, heads) => { let h = "", last = null; arr.forEach(([it, i]) => { if (heads && it.date !== last) { h += `<div class="day">${dlab(it.date)}</div>`; last = it.date; } h += card(it, i); }); return h; };
+    const sect = (key, title, open, empty) => {
+      const n = S[key].length, body = (G[key].map(ghost).join("") + byDay(S[key], key === "over" || key === "week")) || `<div class="empty">${empty}</div>`;
+      if (open) return `<div class="sect"><h3>${title}<span class="n">${n || ""}</span></h3>${body}</div>`;
+      return `<details class="fold"><summary>${title}<span class="n">${n || ""}</span></summary>${body}</details>`;
+    };
+    const wasOpen = [...box.querySelectorAll("details.fold")].map(d => d.open);
+    box.innerHTML =
+      (S.over.length || G.over.length ? sect("over", "Overdue", true, "") : "") +
+      sect("today", "Today · " + dlab(t), true, "Nothing else due today.") +
+      sect("tom", (tom === t + 1 ? "Tomorrow · " : "Next working day · ") + dlab(tom), false, "Nothing due.") +
+      sect("week", "Next 7 days", false, "Nothing due.");
+    box.querySelectorAll("details.fold").forEach((d, k) => { if (wasOpen[k]) d.open = true; });
+    // summary line
+    const due = [...S.over, ...S.today].map(x => x[0]);
+    const inn = due.filter(x => x.kind === "in").reduce((a, x) => a + x.amt, 0), out = due.filter(x => x.kind !== "in").reduce((a, x) => a + x.amt, 0);
+    $("tkSum").innerHTML = `<span>Today: <b>${S.today.length}</b> to do</span>` + (S.over.length ? `<span class="bad">${S.over.length} overdue</span>` : "") +
+      `<span>In <span class="in">+${money(inn)}</span></span><span>Out <span class="out">−${money(out)}</span></span>`;
+    $("mode").textContent = `${dlab(t)} · bank statement to ${BANKTO ? dlab(BANKTO) : "–"}`;
+    box.querySelectorAll(".task[data-i]").forEach(div => div.addEventListener("click", ev => {
+      const b = ev.target.closest("[data-a]"); if (!b || b.tagName === "SUMMARY") return;
+      const it = ITEMS[+div.dataset.i], a = b.dataset.a;
+      if (a === "goto") return gotoRow(it).catch(e => toast(e.message, true));
+      const amtTxt = (div.querySelector(".aAmt") || {}).value || "", amtNew = +String(amtTxt).replace(/[, ]/g, "");
+      let nd = null, done = false;
+      if (a === "done") { nd = t; done = true; }
+      else if (a === "yest") { nd = prevWork(t); done = true; }
+      else if (a === "on") { const v = div.querySelector(".dOn").value; if (!v) return toast("Pick the date it was done.", true); nd = serial(new Date(v + "T00:00:00")); done = true; }
+      else if (a === "tom") nd = nextWork(Math.max(t, it.date));
+      else if (a === "plus") { nd = Math.max(t, it.date) + Math.max(1, Math.round(+div.querySelector(".nDays").value || 1)); if (isWknd(nd)) nd = nextWork(nd); }
+      else if (a === "to") { const v = div.querySelector(".dTo").value; if (!v) return toast("Pick the new date.", true); nd = serial(new Date(v + "T00:00:00")); }
+      if (nd == null) return;
+      if (done && nd > t) return toast("A done date can't be in the future.", true);
+      div.classList.add("saving"); div.querySelectorAll("button").forEach(x => x.disabled = true);
+      apply(it, nd, done, done && amtNew > 0 && Math.abs(amtNew - it.amt) > 0.005 ? amtNew : null)
+        .catch(e => { toast(e.message, true); loadTasks().catch(() => {}); });
+    }));
+    box.querySelectorAll(".task[data-u] [data-a=undo]").forEach(b => b.onclick = () => {
+      const u = UNDO[+b.closest(".task").dataset.u]; b.disabled = true; undoEntry(u).catch(e => { toast(e.message, true); b.disabled = false; });
+    });
+  }
+
+  /* ---------- write ---------- */
+  async function findRow(ctx, it) {
+    const ws = ctx.workbook.worksheets.getItem(it.sheet), last = it.sheet === "Receipts" ? 2000 : 1996;
+    const rg = ws.getRange(`A5:L${last}`); rg.load("values"); await ctx.sync();
+    const ok = v => v[0] === it.date && String(v[3] || "") === it.payee && Math.abs((+v[5] || 0) - it.amt) < 0.005 && String(v[11] || "") === it.key && String(v[10]).trim() === "";
+    const i = ok(rg.values[it.row - 5] || []) ? it.row - 5 : rg.values.findIndex(ok);
+    if (i < 0) throw new Error("That row was changed on the sheet – the list has been refreshed, try again.");
+    return {ws, r: 5 + i};
+  }
+  async function apply(it, nd, done, amtNew) {
+    if (BUSY) return; BUSY = true;
+    try {
+      let label = "", where = "";
+      const t = tS();
+      await Excel.run(async ctx => {
+        const {ws, r} = await findRow(ctx, it);
+        const snap = await snapR1C1(ctx, it.sheet, `A${r}:L${r}`);
+        let note = done ? ` · done ${fmt(fromSerial(nd))}` + (nd !== it.date ? ` (due ${fmt(fromSerial(it.date))})` : "") : ` · moved from ${fmt(fromSerial(it.date))}`;
+        if (amtNew != null) note += ` · planned ${money(it.amt)}`;
+        const det = (it.det + note).trim(), amt = amtNew != null ? amtNew : it.amt;
+        if (nd !== it.date) { ws.getRange(`A${r}`).values = [[nd]]; ws.getRange(`A${r}`).numberFormat = [["dd-mmm-yy"]]; }
+        ws.getRange(`E${r}`).values = [[det]];
+        if (amtNew != null) ws.getRange(`F${r}`).values = [[amtNew]];
+        if (done) ws.getRange(`K${r}`).values = [["✔"]];
+        await ctx.sync();
+        label = `${it.payee || it.cat} ${money(amt)} – ${done ? (it.kind === "in" ? "received " : "paid ") : "moved to "}${dlab(nd)}`;
+        where = `${it.sheet} row ${r}`;
+        UNDO.push({label, where, at: Date.now(), writes: [snap], cf: [{snap, sig: {date: nd, payee: it.payee, key: it.key, det, amt}}],
+          task: {day: iso(todayD()), kind: it.kind, payee: it.payee, cat: it.cat, amt: it.amt, amtNew, date: it.date, nd, done}});
+      });
+      if ($("undo")) $("undo").disabled = false;
+      save(); renderLog();
+      toast((done ? "✓ " : "→ ") + label, false, UNDO[UNDO.length - 1]);
+      await loadTasks();
+      try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
+    } finally { BUSY = false; }
+  }
+  async function undoEntry(u) {
+    if (!u || !u.cf) return;
+    await Excel.run(async ctx => {
+      const bySheet = {};
+      for (const c of u.cf) {
+        const sh = c.snap.sheet;
+        if (!bySheet[sh]) { const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A5:L${sh === "Receipts" ? 2000 : 1996}`); rg.load("values"); await ctx.sync(); bySheet[sh] = {vals: rg.values, used: new Set()}; }
+        const B = bySheet[sh], g = c.sig;
+        const i = B.vals.findIndex((v, k) => !B.used.has(k) && v[0] === g.date && String(v[3]) === g.payee && String(v[11]) === g.key && String(v[4]) === g.det && Math.abs((+v[5] || 0) - g.amt) < 0.005);
+        if (i < 0) throw new Error(`Can't undo – the ${g.payee || ""} row was changed by hand since. Fix it on ${sh}.`);
+        B.used.add(i);
+        const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A${5 + i}:L${5 + i}`); rg.formulasR1C1 = c.snap.r1c1; rg.numberFormat = c.snap.formats;
+      }
+      await ctx.sync();
+    });
+    const k = UNDO.indexOf(u); if (k >= 0) UNDO.splice(k, 1);
+    if ($("undo")) $("undo").disabled = !UNDO.length;
+    save(); renderLog(); toast("↶ Undone: " + u.label);
+    await loadTasks();
+    try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
+  }
+  async function gotoRow(it) {
+    await Excel.run(async ctx => {
+      const {ws, r} = await findRow(ctx, it);
+      ws.activate(); ws.getRange(`A${r}:L${r}`).select(); await ctx.sync();
+    });
+  }
+
+  /* ---------- change log (kept for the day, survives closing the pane) ---------- */
+  function save() {
+    try { localStorage.setItem(LSKEY, JSON.stringify({day: iso(todayD()), items: UNDO.filter(u => u.cf)})); } catch (e) {}
+  }
+  function restore() {
+    try {
+      const s = JSON.parse(localStorage.getItem(LSKEY) || "null");
+      if (s && s.day === iso(todayD()) && Array.isArray(s.items) && !UNDO.length) s.items.forEach(u => UNDO.push(u));
+    } catch (e) {}
+    if ($("undo")) $("undo").disabled = !UNDO.length;
+  }
+  function renderLog() {
+    const L = $("tkLog"); if (!L) return;
+    const list = UNDO.filter(u => u.cf).slice().reverse();
+    L.innerHTML = list.length ? list.map(u => `<div class="logi"><span>${esc(u.label)}<br><span class="w">${esc(u.where || "")}${u.at ? " · " + new Date(u.at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}) : ""}</span></span><button class="btn" data-k="${UNDO.indexOf(u)}">↶ Undo</button></div>`).join("")
+      : `<div class="empty">Nothing changed from this pane today.</div>`;
+    L.querySelectorAll("button[data-k]").forEach(b => b.onclick = () => { b.disabled = true; undoEntry(UNDO[+b.dataset.k]).catch(e => { toast(e.message, true); b.disabled = false; }); });
+    $("tkUndoBar").hidden = !list.length;
+    if (list.length) $("tkUndoWhat").textContent = list[0].label;
+  }
+  function toast(text, err, u) {
+    const T = $("toast"); clearTimeout(toastT);
+    T.className = err ? "err" : ""; T.innerHTML = `<span>${esc(text)}</span>` + (u ? `<button>Undo</button>` : "");
+    T.hidden = false;
+    if (u) T.querySelector("button").onclick = () => { T.hidden = true; undoEntry(u).catch(e => toast(e.message, true)); };
+    toastT = setTimeout(() => { T.hidden = true; }, err ? 8000 : 6000);
+  }
+
+  /* ---------- layout ---------- */
+  function tab(name) {
+    ["tasks", "add", "src"].forEach(n => { $("v-" + n).hidden = n !== name; $("t-" + n).setAttribute("aria-selected", n === name); });
+    if (name === "tasks") loadTasks().catch(e => toast(e.message, true));
+  }
+  function build() {
+    if ($("v-tasks")) return;
+    document.body.classList.add("cfmode");
+    document.querySelector(".title").textContent = "Cash flow tasks";
+    const header = document.querySelector("header");
+    const tabs = document.createElement("div"); tabs.className = "tabs"; tabs.setAttribute("role", "tablist");
+    tabs.innerHTML = `<button class="tab" id="t-tasks" aria-selected="true">Tasks</button><button class="tab" id="t-add" aria-selected="false">+ Add</button><button class="tab" id="t-src" aria-selected="false">Source</button><button class="tab" id="t-ref" title="Read the workbook again">↻ Refresh</button>`;
+    header.after(tabs);
+    const msgEl = $("msg"); tabs.after(msgEl); msgEl.style.position = "sticky"; msgEl.style.top = "0"; msgEl.style.zIndex = "5";
+    const mk = (id, hidden) => { const v = document.createElement("div"); v.id = id; v.className = "view"; v.hidden = hidden; msgEl.after(v); return v; };
+    const vSrc = mk("v-src", true), vAdd = mk("v-add", true), vT = mk("v-tasks", false);
+    vT.innerHTML = `<div class="row" id="tkUndoBar" hidden style="margin:0"><button class="btn post" id="tkUndoLast">↶ Undo last change</button><span class="hint" id="tkUndoWhat" style="flex:1"></span></div>
+      <div class="sumline" id="tkSum">Loading…</div><div id="tkList"></div>
+      <div class="box"><div class="cardTitle" style="margin-bottom:6px">Changes made from this pane today</div><div class="log" id="tkLog"></div>
+      <p class="hint" style="margin:6px 0 0">Undo puts the row back exactly as it was. Financing Schedule items are not listed here. Click a name to jump to its row.</p></div>`;
+    // Add tab: typed sentence, preview, add form, recurring form
+    const inputBox = $("inputBox"), prev = $("preview");
+    vAdd.append(inputBox, prev);
+    if ($("addBox")) vAdd.append($("addBox"));
+    if ($("recBox")) { const d = document.createElement("details"); d.className = "box"; d.innerHTML = `<summary>Recurring payment / receipt</summary>`; const rb = $("recBox"); rb.style.border = "0"; rb.style.padding = "0"; rb.querySelector(".cardTitle").hidden = true; d.append(rb); vAdd.append(d); }
+    // Source tab
+    if ($("srcBox")) vSrc.append($("srcBox"));
+    const foot = document.querySelector("footer");
+    if (foot) { foot.querySelector("details").innerHTML = `<summary>How it works</summary>
+      <p><b>Tasks</b> lists Payments, Personal Payments and Receipts rows that are not ticked and not yet matched to the bank: anything overdue, today, the next working day and the next 7 days.</p>
+      <p><b>✓ Paid / Received today</b> ticks the row and keeps today's date. <b>⋯</b> has Done on another day, the actual amount, and Move by days or to a date. Moving changes the row's date, so the Cash Flow moves with it.</p>
+      <p><b>+ Add</b>: type what happened – a planned row that matches is moved; otherwise the form below is filled in for you.</p>
+      <p><b>Source</b>: click an amount on the Cash Flow sheet, then Show source (or double-click the amount).</p>`; vSrc.append(foot); }
+    // old pieces not needed in this layout
+    const oldLog = $("log") && $("log").closest("section"); if (oldLog) oldLog.hidden = true;
+    if ($("todayBox")) $("todayBox").hidden = true;
+    const T = document.createElement("div"); T.id = "toast"; T.hidden = true; document.body.append(T);
+    $("t-tasks").onclick = () => tab("tasks"); $("t-add").onclick = () => tab("add"); $("t-src").onclick = () => tab("src");
+    $("t-ref").onclick = () => { loadTasks().then(() => toast("Read the workbook again.")).catch(e => toast(e.message, true)); try { if (typeof loadRows === "function") loadRows(); } catch (e) {} };
+    $("tkUndoLast").onclick = () => { const u = UNDO.filter(x => x.cf).pop(); if (u) undoEntry(u).catch(e => toast(e.message, true)); };
+    restore(); renderLog();
+    loadTasks().catch(e => { $("tkSum").textContent = e.message; });
+  }
+
+  /* ---------- hooks: other parts of the pane call these ---------- */
+  loadToday = async function () { if ($("v-tasks")) await loadTasks(); };
+  todayCard = function () {};
+  const _log = logLine;
+  logLine = function (a, b) {
+    const u = UNDO[UNDO.length - 1]; if (u && !u.where) { u.where = b; u.at = u.at || Date.now(); }
+    if (MODE === "CF" && $("tkLog")) { save(); renderLog(); toast(a, false, u && u.cf ? u : null); return; }
+    return _log(a, b);
+  };
+  const _undo = undoLast;
+  undoLast = async function () {
+    if (MODE !== "CF") return _undo();
+    const u = UNDO.filter(x => x.cf).pop(); if (u) await undoEntry(u);
+  };
+  const whenReady = n => {
+    if (MODE === "CF" && $("addBox") && $("srcBox")) return build();
+    if (MODE === "CF" && n > 24) return build();                     // build anyway after ~12 s
+    if (MODE === "FS" || (!MODE && n > 60)) return;
+    setTimeout(() => whenReady(n + 1), 500);
+  };
+  if (typeof Office !== "undefined") Office.onReady(() => setTimeout(() => whenReady(0), 1000));
+})();
