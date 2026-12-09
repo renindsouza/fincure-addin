@@ -1,0 +1,37 @@
+*{box-sizing:border-box}
+body{font-family:"Segoe UI",Arial,sans-serif;font-size:13px;color:#1f2937;margin:0;padding:12px;background:#fafafa}
+header{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+.logo{width:34px;height:34px;border-radius:8px;background:#1f3864;color:#fff;font-weight:700;font-size:20px;display:flex;align-items:center;justify-content:center}
+.title{font-weight:600;font-size:15px}
+.sub{color:#6b7280;font-size:12px}
+section{margin-bottom:14px}
+label{display:block;font-weight:600;margin-bottom:4px}
+textarea{width:100%;font:inherit;padding:8px;border:1px solid #cbd5e1;border-radius:6px;resize:vertical;background:#fff}
+textarea:focus,select:focus,input:focus{outline:2px solid #2563eb33;border-color:#2563eb}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.row.between{justify-content:space-between;margin-top:0}
+.hint{color:#6b7280;font-size:11px;flex:1}
+button{font:inherit;border-radius:6px;padding:6px 12px;cursor:pointer;border:1px solid #cbd5e1;background:#fff}
+button.primary{background:#1f3864;color:#fff;border-color:#1f3864;margin-left:auto}
+button.primary:disabled{opacity:.5}
+button.ghost{background:#fff}
+button.small{padding:3px 8px;font-size:12px}
+button:disabled{cursor:default;opacity:.5}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:10px}
+.cardTitle{font-weight:600;margin-bottom:8px}
+.field{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.field span{width:70px;color:#6b7280;flex-shrink:0}
+.field select,.field input{flex:1;min-width:0;font:inherit;padding:4px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff}
+.emis{margin:6px 0;font-size:12px}
+.emis label{font-weight:400;display:flex;gap:6px;align-items:center;margin:2px 0}
+.explain{font-size:12px;color:#374151;background:#f1f5f9;border-radius:6px;padding:6px 8px;margin-top:6px}
+.msg{border-radius:6px;padding:8px 10px;font-size:12px}
+.msg.ok{background:#dcfce7;color:#14532d}
+.msg.warn{background:#fef3c7;color:#78350f}
+.msg.err{background:#fee2e2;color:#7f1d1d}
+.hidden{display:none}
+ul#log{list-style:none;padding:0;margin:0;font-size:12px}
+ul#log li{padding:5px 0;border-bottom:1px solid #eee}
+ul#log li .st{color:#6b7280}
+footer{font-size:12px;color:#4b5563}
+footer summary{cursor:pointer;font-weight:600}

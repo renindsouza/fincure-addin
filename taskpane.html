@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fincure Assistant</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<link rel="stylesheet" href="taskpane.css">
+</head>
+<body>
+<header>
+  <div class="logo">F</div>
+  <div>
+    <div class="title">Fincure Assistant</div>
+    <div class="sub" id="mode">Connecting…</div>
+  </div>
+</header>
+
+<section id="inputBox">
+  <label for="say">What happened?</label>
+  <textarea id="say" rows="3" placeholder="e.g. Kabab paid 5,000 today · Ropel will pay 3,000 on 15 Dec · Albaraka SP011 EMI paid"></textarea>
+  <div class="row">
+    <button id="mic" class="ghost" title="Speak">🎤 Speak</button>
+    <span class="hint" id="micHint">or press Windows key + H</span>
+    <button id="read" class="primary">Read it</button>
+  </div>
+</section>
+
+<section id="preview" class="card hidden">
+  <div class="cardTitle">I will add this – check and change anything:</div>
+  <div class="field"><span>What</span>
+    <select id="action"></select></div>
+  <div class="field" id="fClient"><span>Client</span><select id="client"></select></div>
+  <div class="field" id="fDeal"><span>Deal</span><select id="deal"></select></div>
+  <div class="field" id="fCat"><span>Category</span><select id="cat"></select></div>
+  <div class="field"><span>Date</span><input id="date" type="date"></div>
+  <div class="field" id="fAmt"><span>Amount</span><input id="amount" type="number" step="0.01"></div>
+  <div id="emiList" class="emis"></div>
+  <div id="explain" class="explain"></div>
+  <div class="row">
+    <button id="cancel" class="ghost">Cancel</button>
+    <button id="add" class="primary">Add</button>
+  </div>
+</section>
+
+<section id="msg" class="msg hidden"></section>
+
+<section>
+  <div class="row between">
+    <div class="cardTitle">Added this session</div>
+    <button id="undo" class="ghost small" disabled>Undo last</button>
+  </div>
+  <ul id="log"></ul>
+  <div class="row"><button id="reload" class="ghost small">Reload client list</button></div>
+</section>
+
+<footer>
+  <details><summary>How it decides</summary>
+  <p><b>Financing Schedule:</b> money that pays one or more whole EMIs on time (on or up to 2 days after the EMI date, or early) is ticked <i>Paid = Yes</i> on the Repay Tracker. Anything else – late, part or lump sum – goes on the Collections sheet, which splits it across the oldest unpaid EMIs and writes the late-pay note. "Will pay / promised" goes on Collections as a promise. "Round off" goes in the round-off column.</p>
+  <p><b>Cash Flow file:</b> the line goes onto the Quick Entry sheet, which turns it into a payment or receipt.</p>
+  <p>Nothing is written until you press <b>Add</b>, and <b>Undo last</b> takes it back out.</p>
+  </details>
+</footer>
+<script src="taskpane.js"></script>
+</body>
+</html>
