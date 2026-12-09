@@ -179,6 +179,86 @@ async function addCFMove() {
   $("undo").disabled = !UNDO.length; show("preview", false); $("say").value = "";
 }
 
+/* ---------- Today: other payments & receipts due today (and anything overdue) ---------- */
+const TODAY_SHEETS = [["Receipts", 2000, "In"], ["Payments", 1996, "Out"], ["Personal Payments", 1996, "Personal"]];
+let TODAY_ITEMS = [];
+const todaySerial = () => serial(todayD());
+async function loadToday() {
+  const t = todaySerial(); TODAY_ITEMS = [];
+  await Excel.run(async ctx => {
+    const rs = [];
+    for (const [s, last] of TODAY_SHEETS) {
+      const w = ctx.workbook.worksheets.getItemOrNullObject(s); await ctx.sync();
+      if (w.isNullObject) { rs.push(null); continue; }
+      const r = w.getRange(`A5:O${last}`); r.load("values"); rs.push(r);
+    }
+    await ctx.sync();
+    TODAY_SHEETS.forEach(([s, last, kind], k) => { if (rs[k]) rs[k].values.forEach((v, i) => {
+      const a = v[0]; if (typeof a !== "number" || !(+v[5] > 0)) return;
+      if (String(v[10]).trim() !== "" || String(v[14]) === "In bank") return;     // done / already in the bank
+      if (kind === "Personal" ? a !== t : a > t) return;                         // personal bills: today only
+      TODAY_ITEMS.push({sheet: s, row: 5 + i, kind, date: a, cat: String(v[2] || ""), payee: String(v[3] || ""), det: String(v[4] || ""), amt: +v[5], key: String(v[11] || "")});
+    }); });
+  });
+  TODAY_ITEMS.sort((x, y) => x.date - y.date || x.kind.localeCompare(y.kind));
+  renderToday();
+}
+function renderToday() {
+  const t = todaySerial(), box = $("todayList");
+  if (!TODAY_ITEMS.length) { box.innerHTML = `<div class="st">Nothing due today${""} – all clear.</div>`; return; }
+  box.innerHTML = TODAY_ITEMS.map((it, i) => {
+    const tag = it.kind === "In" ? '<span style="color:#15803d">in</span>' : it.kind === "Out" ? '<span style="color:#b91c1c">out</span>' : '<span style="color:#7c3aed">personal</span>';
+    const late = it.date < t ? ` <span style="color:#b45309">· due ${fmt(fromSerial(it.date))}</span>` : "";
+    return `<div class="tItem" data-i="${i}"><div><b>${(it.payee || it.cat).replace(/</g, "&lt;")}</b> · ${money(it.amt)} ${tag}${late}</div>
+      <div class="st" style="margin:1px 0 3px">${(it.cat + (it.det ? " – " + it.det : "")).replace(/</g, "&lt;").slice(0, 90)}</div>
+      <div class="tBtns"><button class="ghost small" data-a="today">Done today</button><button class="ghost small" data-a="yest">Done yesterday</button><button class="ghost small" data-a="tom">Tomorrow</button><span class="tPlus">+<input type="number" min="1" max="365" value="2"><button class="ghost small" data-a="plus">days</button></span></div></div>`;
+  }).join("");
+  box.querySelectorAll(".tItem").forEach(div => div.querySelectorAll("button").forEach(b => b.onclick = () => {
+    const it = TODAY_ITEMS[+div.dataset.i], n = Math.max(1, Math.round(+div.querySelector("input").value || 1));
+    div.querySelectorAll("button").forEach(x => x.disabled = true);
+    applyToday(it, b.dataset.a, n).catch(e => { $("todayOut").innerHTML = `<span style="color:#b91c1c">${e.message}</span>`; loadToday().catch(() => {}); });
+  }));
+}
+async function applyToday(it, act, n) {
+  const t = todaySerial();
+  const nd = act === "today" ? t : act === "yest" ? t - 1 : act === "tom" ? t + 1 : t + n;
+  const done = act === "today" || act === "yest";
+  let label = "";
+  await Excel.run(async ctx => {
+    const ws = ctx.workbook.worksheets.getItem(it.sheet), last = it.sheet === "Receipts" ? 2000 : 1996;
+    const rg = ws.getRange(`A5:L${last}`); rg.load("values"); await ctx.sync();
+    const i = rg.values.findIndex(v => v[0] === it.date && String(v[3] || "") === it.payee && Math.abs((+v[5] || 0) - it.amt) < 0.005 && String(v[11] || "") === it.key && String(v[10]).trim() === "");
+    if (i < 0) throw new Error("That row has changed on the sheet – the list is refreshed, try again.");
+    const r = 5 + i;
+    const snap = await snapR1C1(ctx, it.sheet, `A${r}:L${r}`);
+    const note = done ? ` · done ${fmt(fromSerial(nd))}` + (nd !== it.date ? ` (due ${fmt(fromSerial(it.date))})` : "") : ` · moved from ${fmt(fromSerial(it.date))}`;
+    const det = (it.det + note).trim();
+    ws.getRange(`A${r}`).values = [[nd]]; ws.getRange(`A${r}`).numberFormat = [["dd-mmm-yy"]];
+    ws.getRange(`E${r}`).values = [[det]];
+    if (done) ws.getRange(`K${r}`).values = [["✔"]];
+    await ctx.sync();
+    label = `${it.payee || it.cat} ${money(it.amt)}: ${done ? "done " : "moved to "}${fmt(fromSerial(nd))}`;
+    UNDO.push({label, writes: [snap], cf: [{snap, sig: {date: nd, payee: it.payee, key: it.key, det, amt: it.amt}}]});
+    logLine(label, `${it.sheet} row ${r}`);
+  });
+  $("undo").disabled = !UNDO.length;
+  $("todayOut").innerHTML = label + ". Undo last takes it back.";
+  await loadToday();
+}
+function todayCard() {
+  if ($("todayBox")) return;
+  const c = document.createElement("section"); c.className = "card"; c.id = "todayBox";
+  c.innerHTML = `<div class="row between"><div class="cardTitle">Today – payments &amp; receipts</div><button id="todayRef" class="ghost small" title="Refresh">↻</button></div>
+    <div class="st" style="font-size:12px">Due today, plus anything overdue. Financing Schedule items are not listed here.</div>
+    <div id="todayList" style="margin-top:6px;font-size:12px">Loading…</div><div id="todayOut" style="margin-top:6px;font-size:12px"></div>`;
+  const st = document.createElement("style");
+  st.textContent = `#todayBox .tItem{border-top:1px solid #e5e7eb;padding:6px 0}#todayBox .tItem:first-child{border-top:0}#todayBox .tBtns{display:flex;flex-wrap:wrap;gap:4px;align-items:center}#todayBox .tPlus{display:inline-flex;gap:2px;align-items:center}#todayBox .tPlus input{width:42px;padding:2px;font-size:12px}`;
+  document.head.appendChild(st);
+  const h = document.querySelector("header"); h.parentNode.insertBefore(c, h.nextSibling);
+  $("todayRef").onclick = () => loadToday().catch(e => { $("todayList").textContent = e.message; });
+  loadToday().catch(e => { $("todayList").textContent = e.message; });
+}
+
 
 /* ---------- hook into the main pane (taskpane.js) ---------- */
 (function () {
@@ -207,7 +287,7 @@ async function addCFMove() {
       const bySheet = {};
       for (const c of u.cf) {
         const sh = c.snap.sheet;
-        if (!bySheet[sh]) { const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A5:L${sh === "Payments" ? 1996 : 2000}`); rg.load("values"); await ctx.sync(); bySheet[sh] = {vals: rg.values, used: new Set()}; }
+        if (!bySheet[sh]) { const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A5:L${sh === "Receipts" ? 2000 : 1996}`); rg.load("values"); await ctx.sync(); bySheet[sh] = {vals: rg.values, used: new Set()}; }
         const B = bySheet[sh], g = c.sig;
         const i = B.vals.findIndex((v, k) => !B.used.has(k) && v[0] === g.date && String(v[3]) === g.payee && String(v[11]) === g.key && String(v[4]) === g.det && Math.abs((+v[5] || 0) - g.amt) < 0.005);
         if (i < 0) throw new Error(`Could not find the ${g.payee || "moved"} row any more – it was changed by hand. Fix it on ${sh}.`);
@@ -219,11 +299,15 @@ async function addCFMove() {
     UNDO.pop(); const li = $("log").firstChild; if (li) li.remove();
     $("undo").disabled = !UNDO.length; msg("Undone: " + u.label, "ok");
     try { await loadRows(); } catch (e) {}
+    try { if ($("todayBox")) await loadToday(); } catch (e) {}
   };
   $("action").addEventListener("change", () => { if (MODE === "CF") { show("fAmt", isMove()); show("fCat", !isMove()); renderEmis(); explain(); } });
   $("keep").addEventListener("change", () => explain());
-  if (typeof Office !== "undefined") Office.onReady(() => setTimeout(() => {
-    if (MODE === "CF") { $("mode").textContent = "Fincure Cash Flow · planned rows move, new items go to Quick Entry";
+  const whenCF = tries => {
+    if (MODE === "CF") {
+    if (MODE === "CF") { todayCard(); $("mode").textContent = "Fincure Cash Flow · planned rows move, new items go to Quick Entry";
       $("say").placeholder = "e.g. Abhifit paid this month's fee today · RF will pay on 20th · paid DEWA 1,240 · visa renewal 3,400 tomorrow"; }
-  }, 1500));
+  } else if (!MODE && tries < 40) setTimeout(() => whenCF(tries + 1), 500);
+  };
+  if (typeof Office !== "undefined") Office.onReady(() => setTimeout(() => whenCF(0), 800));
 })();
