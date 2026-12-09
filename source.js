@@ -120,15 +120,15 @@
           kinds: FS_KIND[r], from, to});
       }
     }
-    // windowed personal bills (Aakash) – rows 33-35, and the transfer line 22
-    const personalRows = r === 22 ? PERSONAL : PERSONAL.includes(r) ? [r] : [];
+    // Aakash: line 33 shows his bills on the real date; the transfer (line 22) a working day earlier
+    const personalRows = (r === 22 || r === 34) ? PERSONAL : [];      // transfer = his bills due next working day
     let wFrom = null, wTo = null;
     if (personalRows.length && !isWeekend(d)) { wFrom = d + 1; wTo = nextWorkday(d); }
-    const plain = PERSONAL.includes(r) ? [] : [r];
+    const plain = (r === 34 || r === 35) ? [] : [r];                  // row 33 = personal payments on their real date
     const spec = [
-      {sheet: "Payments", first: 5, last: 2000, date: "A", amt: "F", row: "M", hdr: "A4:M2000", out: true},
-      {sheet: "Receipts", first: 5, last: 2000, date: "A", amt: "F", row: "M", hdr: "A4:M2000", out: false},
-      {sheet: "Quick Entry", first: 5, last: 304, date: "D", amt: "G", row: "M", hdr: "A4:M304", out: null}
+      {sheet: "Payments", first: 5, last: 1996, date: "N", amt: "F", row: "M", hdr: "A4:O1996", out: true},
+      {sheet: "Personal Payments", first: 5, last: 1996, date: "N", amt: "F", row: "M", hdr: "A4:O1996", out: true},
+      {sheet: "Receipts", first: 5, last: 2000, date: "N", amt: "F", row: "M", hdr: "A4:O2000", out: false}
     ];
     for (const sp of spec) {
       if (sp.out === true && !OUT_ROWS.includes(r)) continue;
@@ -180,7 +180,7 @@
 
   async function clearAll() {
     await Excel.run(async ctx => {
-      for (const s of ["Bank Ledger", "Payments", "Receipts", "Quick Entry", "Loans"]) {
+      for (const s of ["Bank Ledger", "Payments", "Personal Payments", "Receipts", "Loans"]) {
         const ws = ctx.workbook.worksheets.getItemOrNullObject(s); await ctx.sync();
         if (!ws.isNullObject) { ws.autoFilter.load("enabled"); await ctx.sync(); if (ws.autoFilter.enabled) ws.autoFilter.clearCriteria(); }
       }

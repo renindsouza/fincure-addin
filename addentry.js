@@ -72,6 +72,53 @@
     $("aAdd").onclick = () => { $("aAdd").disabled = true; add().catch(e => { $("aOut").innerHTML = `<span style="color:#b91c1c">${esc(e.message)}</span>`; }).finally(() => { $("aAdd").disabled = false; }); };
     init().catch(e => { $("aOut").textContent = e.message; });
   }
-  const when = tries => { if (MODE === "CF") setTimeout(card, 300); else if (!MODE && tries < 40) setTimeout(() => when(tries + 1), 500); };
+
+  /* Quick Entry sheet is gone: detect the Cash Flow file by its Payments / Receipts sheets, and send typed lines
+     that match no planned row into this form instead. */
+  detectMode = async function () {
+    return Excel.run(async ctx => {
+      const ws = ctx.workbook.worksheets; ws.load("items/name"); await ctx.sync();
+      const n = ws.items.map(w => w.name);
+      if (n.includes("Collections") && n.includes("Repay Tracker")) return "FS";
+      if (n.includes("Cash Flow") && (n.includes("Payments") || n.includes("Receipts"))) return "CF";
+      return null;
+    });
+  };
+  function prefill(text) {
+    if (!$("addBox")) return;
+    const p = parseText(text), lo = text.toLowerCase();
+    const cats = typeof kwCats === "function" ? kwCats(text) : new Set();
+    const perso = ACATS.filter(c => c[1] === "Personal" && c[2] === "Out").map(c => c[0]);
+    const inward = /\b(received|receive|got|came|credited|collected|deposited|from)\b/.test(lo) || /\b\w+ (paid|pays|transferred)\b/.test(lo) && !/^\s*(paid|pay)\b/.test(lo);
+    let kind = inward ? "rec" : "co";
+    if (!inward && [...cats].some(c => perso.includes(c))) kind = "pe";
+    $("aKind").value = kind; fillCats();
+    const hit = [...cats].find(c => [...$("aCat").options].some(o => o.value === c));
+    if (hit) $("aCat").value = hit;
+    if (p.amounts.length) $("aAmt").value = Math.max(...p.amounts);
+    $("aDate").value = iso(p.date || todayD());
+    $("aDet").value = text; $("aPayee").value = "";
+    $("aOut").innerHTML = "No planned row matched – check the details, type who it is from / to, and press Add.";
+    $("addBox").scrollIntoView({behavior: "smooth"}); $("aPayee").focus();
+  }
+  const prevOpen = openPreview, prevAdd = addCF;
+  openPreview = function (prop) {
+    if (MODE !== "CF" || prop._cf) return prevOpen(prop);
+    (async () => {
+      try { await loadRows(); } catch (e) {}
+      const p = proposeCF(prop.text);
+      if (p.action === "move") {
+        prevOpen(prop);
+        setTimeout(() => { [...$("action").options].forEach(o => { if (o.value === "qe") o.textContent = "New payment / receipt (form below)"; }); }, 1500);
+        return;
+      }
+      show("preview", false); prefill(prop.text);
+    })().catch(e => msg(e.message, "err"));
+  };
+  addCF = function () {
+    if ($("action").value === "move") return prevAdd();
+    const t = CUR && CUR.text || ""; show("preview", false); prefill(t); return Promise.resolve();
+  };
+  const when = tries => { if (MODE === "CF") setTimeout(() => { card(); $("mode").textContent = "Fincure Cash Flow"; $("say").placeholder = "e.g. Abhifit paid this month's fee today · RF will pay on 20th · paid DEWA 1,240"; }, 1700); else if (!MODE && tries < 40) setTimeout(() => when(tries + 1), 500); };
   if (typeof Office !== "undefined") Office.onReady(() => setTimeout(() => when(0), 900));
 })();
