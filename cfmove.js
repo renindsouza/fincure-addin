@@ -134,17 +134,23 @@ function explainMove() {
   if (d && serial(d) <= BANKTO) t += `<br><span class="st">That date is covered by the bank statement, so the Cash Flow shows the bank figure for it.</span>`;
   return t;
 }
+async function snapR1C1(ctx, sheet, addr) {     // row-relative copy, so it can go back to whichever row the entry sorted to
+  const r = ctx.workbook.worksheets.getItem(sheet).getRange(addr); r.load("formulas,formulasR1C1,numberFormat"); await ctx.sync();
+  return {sheet, addr, formulas: r.formulas, r1c1: r.formulasR1C1, formats: r.numberFormat};
+}
 async function addCFMove() {
   const d = $("date").value ? new Date($("date").value + "T00:00:00") : null, amt = +$("amount").value || 0, rows = CUR.picks;
   if (!d) return msg("Type the date.", "warn");
   if (!rows.length) return msg("Tick the planned row(s), or choose Quick Entry.", "warn");
   const promise = d > todayD() || CUR.promise, one = rows.length === 1, keep = one && $("keep").checked && amt < rows[0].amt - 0.05;
   await Excel.run(async ctx => {
-    const writes = [];
+    const writes = [], cf = [];          // cf: where each row went, so Undo still finds it after the sheet is re-sorted
     for (const r of rows) {
-      writes.push(await snapshot(ctx, r.sheet, `A${r.row}:L${r.row}`));
+      const snap = await snapR1C1(ctx, r.sheet, `A${r.row}:L${r.row}`); writes.push(snap);
       const sh = ctx.workbook.worksheets.getItem(r.sheet);
       const moved = serial(d) !== r.date ? ` · moved from ${fmt(fromSerial(r.date))}` : "";
+      cf.push({snap, sig: {date: serial(d), payee: r.payee, key: r.key, det: moved ? (r.det + moved + (promise ? " (promised)" : "")).trim() : r.det,
+                           amt: one && amt > 0 && Math.abs(amt - r.amt) > 0.05 ? amt : r.amt}});
       sh.getRange(`A${r.row}`).values = [[serial(d)]]; sh.getRange(`A${r.row}`).numberFormat = [["dd-mmm-yy"]];
       if (moved) sh.getRange(`E${r.row}`).values = [[(r.det + moved + (promise ? " (promised)" : "")).trim()]];
       if (!promise) sh.getRange(`K${r.row}`).values = [["✔"]];
@@ -155,7 +161,8 @@ async function addCFMove() {
       const r = rows[0];
       balRow = await firstEmpty(ctx, r.sheet, 5, r.sheet === "Payments" ? 1996 : 2000, ["A", "F"]);
       if (balRow) {
-        writes.push(await snapshot(ctx, r.sheet, `A${balRow}:L${balRow}`));
+        const snap = await snapR1C1(ctx, r.sheet, `A${balRow}:L${balRow}`); writes.push(snap);
+        cf.push({snap, sig: {date: r.date, payee: r.payee, key: r.key, det: `${r.det} – balance after ${money(amt)} paid ${fmt(d)}`, amt: Math.round((r.amt - amt) * 100) / 100}});
         const sh = ctx.workbook.worksheets.getItem(r.sheet);
         sh.getRange(`A${balRow}:G${balRow}`).values = [[r.date, r.ent, r.cat, r.payee, `${r.det} – balance after ${money(amt)} paid ${fmt(d)}`, Math.round((r.amt - amt) * 100) / 100, null]];
         const g = ctx.workbook.worksheets.getItem(r.sheet).getRange(`G${r.row}`); g.load("values"); await ctx.sync();
@@ -165,7 +172,7 @@ async function addCFMove() {
     }
     await ctx.sync();
     const what = `${rows[0].payee || rows[0].cat}: ${rows.length} row(s) → ${fmt(d)}${promise ? " (expected)" : " ✔"}` + (balRow ? `, balance ${money(rows[0].amt - amt)} kept` : "");
-    UNDO.push({label: what, writes}); logLine(CUR.text, `${rows[0].sheet} row(s) ${rows.map(r => r.row).join(", ")}${balRow ? " + balance row " + balRow : ""} – ${what}`);
+    UNDO.push({label: what, writes, cf}); logLine(CUR.text, `${rows[0].sheet} row(s) ${rows.map(r => r.row).join(", ")}${balRow ? " + balance row " + balRow : ""} – ${what}`);
     msg(`Done – ${what}. The Cash Flow has moved with it.`, "ok");
   });
   await loadRows();
@@ -191,6 +198,28 @@ async function addCFMove() {
   renderEmis = function () { if (isMove()) return renderMoves(); show("fKeep", false); return _render(); };
   explain = function () { if (isMove()) { $("explain").innerHTML = explainMove(); return; } return _explain(); };
   addCF = function () { return isMove() ? addCFMove() : _addCF(); };
+  // Undo for moved rows: find each row by its contents (Payments / Receipts re-sort themselves by date)
+  const _undo = undoLast;
+  undoLast = async function () {
+    const u = UNDO[UNDO.length - 1];
+    if (!u || !u.cf) return _undo();
+    await Excel.run(async ctx => {
+      const bySheet = {};
+      for (const c of u.cf) {
+        const sh = c.snap.sheet;
+        if (!bySheet[sh]) { const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A5:L${sh === "Payments" ? 1996 : 2000}`); rg.load("values"); await ctx.sync(); bySheet[sh] = {vals: rg.values, used: new Set()}; }
+        const B = bySheet[sh], g = c.sig;
+        const i = B.vals.findIndex((v, k) => !B.used.has(k) && v[0] === g.date && String(v[3]) === g.payee && String(v[11]) === g.key && String(v[4]) === g.det && Math.abs((+v[5] || 0) - g.amt) < 0.005);
+        if (i < 0) throw new Error(`Could not find the ${g.payee || "moved"} row any more – it was changed by hand. Fix it on ${sh}.`);
+        B.used.add(i);
+        const rg = ctx.workbook.worksheets.getItem(sh).getRange(`A${5 + i}:L${5 + i}`); rg.formulasR1C1 = c.snap.r1c1; rg.numberFormat = c.snap.formats;
+      }
+      await ctx.sync();
+    });
+    UNDO.pop(); const li = $("log").firstChild; if (li) li.remove();
+    $("undo").disabled = !UNDO.length; msg("Undone: " + u.label, "ok");
+    try { await loadRows(); } catch (e) {}
+  };
   $("action").addEventListener("change", () => { if (MODE === "CF") { show("fAmt", isMove()); show("fCat", !isMove()); renderEmis(); explain(); } });
   $("keep").addEventListener("change", () => explain());
   if (typeof Office !== "undefined") Office.onReady(() => setTimeout(() => {
