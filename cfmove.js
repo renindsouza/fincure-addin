@@ -11,14 +11,15 @@ const PART = /\b(part|partial|partly|balance|remaining|rest)\b/;
 async function loadRows() {
   await Excel.run(async ctx => {
     const p = ctx.workbook.worksheets.getItem("Payments").getRange("A5:L1996"), r = ctx.workbook.worksheets.getItem("Receipts").getRange("A5:L2000");
+    const pp = ctx.workbook.worksheets.getItem("Personal Payments").getRange("A5:L1996"); pp.load("values");
     const k = ctx.workbook.worksheets.getItem("Lists").getRange("Z5:AA154"), b = ctx.workbook.names.getItem("BankTo").getRange();
     [p, r, k, b].forEach(x => x.load("values")); await ctx.sync();
     BANKTO = +b.values[0][0] || 0;
     KW = k.values.filter(v => v[0] && v[1] && !String(v[1]).startsWith("(")).map(v => [String(v[0]).toLowerCase().trim(), String(v[1])]);
     ROWS = [];
-    for (const [sheet, rg] of [["Payments", p], ["Receipts", r]]) rg.values.forEach((v, i) => {
+    for (const [sheet, rg] of [["Payments", p], ["Personal Payments", pp], ["Receipts", r]]) rg.values.forEach((v, i) => {
       if (typeof v[0] !== "number" || !(+v[5] > 0) || !v[6] || String(v[10]).trim()) return;   // needs date, amount, mode; not Done
-      ROWS.push({sheet, row: 5 + i, date: v[0], ent: v[1], cat: String(v[2] || ""), payee: String(v[3] || ""), det: String(v[4] || ""), amt: +v[5], key: String(v[11] || "")});
+      ROWS.push({sheet, row: 5 + i, date: v[0], ent: v[1], cat: String(v[2] || ""), payee: String(v[3] || ""), det: String(v[4] || ""), amt: +v[5], mode: String(v[6] || ""), key: String(v[11] || "")});
     });
   });
 }
@@ -84,7 +85,8 @@ function proposeCF(text) {
     const pv = lo.search(PAID_OUT);
     const inward = GOT_IN.test(lo) || /\bfrom\b/.test(lo) || (pv >= 0 && firstHit < pv);
     const want = inward ? "Receipts" : (pv >= 0 ? "Payments" : null);
-    if (want && pool.some(r => r.sheet === want)) pool = pool.filter(r => r.sheet === want);
+    const isIn = r => r.sheet === "Receipts";
+    if (want && pool.some(r => isIn(r) === (want === "Receipts"))) pool = pool.filter(r => isIn(r) === (want === "Receipts"));
   }
   pool.sort((a, b) => a.date - b.date);
   // which date?  month words, "1st / 2nd half", amount, else oldest open around the date
@@ -115,7 +117,7 @@ function renderMoves() {
   const chosen = new Set(CUR.picks.map(r => r.sheet + r.row));
   box.innerHTML = CUR.cands.length ? "<div><b>Planned row(s) this is:</b></div>" + CUR.cands.map(r =>
     `<label><input type="checkbox" data-k="${r.sheet + r.row}"${chosen.has(r.sheet + r.row) ? " checked" : ""}> ${fmt(fromSerial(r.date))} · ${r.payee || r.cat} · ${money(r.amt)} <span class="st">(${r.sheet} ${r.row}${r.date <= BANKTO ? ", overdue" : ""})</span></label>`).join("")
-    : "<i>No open planned row matches – use Quick Entry.</i>";
+    : "<i>No open planned row matches – choose New payment / receipt.</i>";
   box.querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
     CUR.picks = CUR.cands.filter(r => box.querySelector(`input[data-k="${r.sheet + r.row}"]`).checked);
     $("amount").value = CUR.picks.reduce((s, r) => s + r.amt, 0) || ""; explain();
@@ -123,7 +125,7 @@ function renderMoves() {
 }
 function explainMove() {
   const d = $("date").value ? new Date($("date").value + "T00:00:00") : null, amt = +$("amount").value || 0, rows = CUR.picks;
-  if (!rows.length) return "Tick the planned row(s), or choose Quick Entry.";
+  if (!rows.length) return "Tick the planned row(s), or choose New payment / receipt.";
   const planned = rows.reduce((s, r) => s + r.amt, 0), promise = d && d > todayD() || CUR.promise;
   let t = `Move <b>${rows.length}</b> row(s) (${rows.map(r => fmt(fromSerial(r.date))).join(", ")}) to <b>${fmt(d)}</b>` + (promise ? " – still expected." : " and tick <b>Done</b>.");
   const one = rows.length === 1, diff = amt - planned;
@@ -141,7 +143,7 @@ async function snapR1C1(ctx, sheet, addr) {     // row-relative copy, so it can 
 async function addCFMove() {
   const d = $("date").value ? new Date($("date").value + "T00:00:00") : null, amt = +$("amount").value || 0, rows = CUR.picks;
   if (!d) return msg("Type the date.", "warn");
-  if (!rows.length) return msg("Tick the planned row(s), or choose Quick Entry.", "warn");
+  if (!rows.length) return msg("Tick the planned row(s), or choose New payment / receipt.", "warn");
   const promise = d > todayD() || CUR.promise, one = rows.length === 1, keep = one && $("keep").checked && amt < rows[0].amt - 0.05;
   await Excel.run(async ctx => {
     const writes = [], cf = [];          // cf: where each row went, so Undo still finds it after the sheet is re-sorted
@@ -154,12 +156,13 @@ async function addCFMove() {
       sh.getRange(`A${r.row}`).values = [[serial(d)]]; sh.getRange(`A${r.row}`).numberFormat = [["dd-mmm-yy"]];
       if (moved) sh.getRange(`E${r.row}`).values = [[(r.det + moved + (promise ? " (promised)" : "")).trim()]];
       if (!promise) sh.getRange(`K${r.row}`).values = [["✔"]];
+      if (!promise && r.mode === "Not expected") sh.getRange(`G${r.row}`).values = [["Bank Transfer"]];   // it came after all: back into the Cash Flow
       if (one && amt > 0 && Math.abs(amt - r.amt) > 0.05) sh.getRange(`F${r.row}`).values = [[amt]];
     }
     let balRow = null;
     if (keep) {
       const r = rows[0];
-      balRow = await firstEmpty(ctx, r.sheet, 5, r.sheet === "Payments" ? 1996 : 2000, ["A", "F"]);
+      balRow = await firstEmpty(ctx, r.sheet, 5, r.sheet === "Receipts" ? 2000 : 1996, ["A", "F"]);
       if (balRow) {
         const snap = await snapR1C1(ctx, r.sheet, `A${balRow}:L${balRow}`); writes.push(snap);
         cf.push({snap, sig: {date: r.date, payee: r.payee, key: r.key, det: `${r.det} – balance after ${money(amt)} paid ${fmt(d)}`, amt: Math.round((r.amt - amt) * 100) / 100}});
@@ -270,7 +273,7 @@ function todayCard() {
       try { await loadRows(); } catch (e) { ROWS = []; }
       const p = proposeCF(prop.text); p._cf = true; _open(p);
       if (p.action !== "move") return;
-      $("action").innerHTML = `<option value="move" selected>${p.promise ? "Promised" : "Paid / received"} – move the planned row</option><option value="qe">New line → Quick Entry</option>`;
+      $("action").innerHTML = `<option value="move" selected>${p.promise ? "Promised" : "Paid / received"} – move the planned row</option><option value="qe">New payment / receipt (form)</option>`;
       $("amount").value = p.amount != null ? p.amount : ""; $("keep").checked = !!p.keepBal;
       show("fAmt", true); show("fCat", false); renderEmis(); explain();
     })().catch(e => msg(e.message, "err"));
@@ -305,7 +308,7 @@ function todayCard() {
   $("keep").addEventListener("change", () => explain());
   const whenCF = tries => {
     if (MODE === "CF") {
-    if (MODE === "CF") { todayCard(); $("mode").textContent = "Fincure Cash Flow · planned rows move, new items go to Quick Entry";
+    if (MODE === "CF") { todayCard(); $("mode").textContent = "Fincure Cash Flow";
       $("say").placeholder = "e.g. Abhifit paid this month's fee today · RF will pay on 20th · paid DEWA 1,240 · visa renewal 3,400 tomorrow"; }
   } else if (!MODE && tries < 40) setTimeout(() => whenCF(tries + 1), 500);
   };

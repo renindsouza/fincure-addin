@@ -46,7 +46,7 @@
   function card(it, i) {
     const t = tS(), sign = it.kind === "in" ? "+" : "−";
     const late = it.date < t ? `<span class="late">${t - it.date} day${t - it.date > 1 ? "s" : ""} late</span>` : "";
-    const pers = it.kind === "pers" ? `<span class="tag">Personal</span>` : "";
+    const pers = (it.kind === "pers" ? `<span class="tag">Personal</span>` : "") + (it.mode === "Not expected" ? `<span class="tag" style="background:var(--bg);color:var(--muted)">Unpaid · not in forecast</span>` : "");
     const sub = [it.cat, it.det].filter(Boolean).join(" – ");
     const where = `${it.sheet} row ${it.row}${it.mode ? " · " + it.mode : ""}${it.bank ? " · " + it.bank : ""}`;
     const y = prevWork(t);
@@ -96,7 +96,7 @@
       sect("week", "Next 7 days", false, "Nothing due.");
     box.querySelectorAll("details.fold").forEach((d, k) => { if (wasOpen[k]) d.open = true; });
     // summary line
-    const due = [...S.over, ...S.today].map(x => x[0]);
+    const due = [...S.over, ...S.today].map(x => x[0]).filter(x => x.mode !== "Not expected");
     const inn = due.filter(x => x.kind === "in").reduce((a, x) => a + x.amt, 0), out = due.filter(x => x.kind !== "in").reduce((a, x) => a + x.amt, 0);
     $("tkSum").innerHTML = `<span>Today: <b>${S.today.length}</b> to do</span>` + (S.over.length ? `<span class="bad">${S.over.length} overdue</span>` : "") +
       `<span>In <span class="in">+${money(inn)}</span></span><span>Out <span class="out">−${money(out)}</span></span>`;
@@ -148,6 +148,7 @@
         ws.getRange(`E${r}`).values = [[det]];
         if (amtNew != null) ws.getRange(`F${r}`).values = [[amtNew]];
         if (done) ws.getRange(`K${r}`).values = [["✔"]];
+        if (done && it.mode === "Not expected") ws.getRange(`G${r}`).values = [["Bank Transfer"]];   // it came after all: back into the Cash Flow
         await ctx.sync();
         label = `${it.payee || it.cat} ${money(amt)} – ${done ? (it.kind === "in" ? "received " : "paid ") : "moved to "}${dlab(nd)}`;
         where = `${it.sheet} row ${r}`;

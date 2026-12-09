@@ -120,7 +120,7 @@
     // Aakash: line 33 shows his bills on the real date; the transfer (line 22) a working day earlier
     const personalRows = (r === 22 || r === 34) ? PERSONAL : [];      // transfer = his bills due next working day
     let wFrom = null, wTo = null;
-    if (personalRows.length && !isWeekend(d)) { wFrom = d + 1; wTo = nextWorkday(d); }
+    if (personalRows.length && !isWeekend(d)) { wFrom = d + 1; wTo = nextWorkday(d); if (d === nextWorkday(bankTo)) wFrom = bankTo + 1; }   // first forecast day also covers bills since the bank date
     const plain = (r === 34 || r === 35) ? [] : [r];                  // row 33 = personal payments on their real date
     const spec = [
       {sheet: "Payments", first: 5, last: 1996, date: "N", amt: "F", row: "M", hdr: "A4:O1996", out: true},
@@ -130,7 +130,7 @@
     for (const sp of spec) {
       if (sp.out === true && !OUT_ROWS.includes(r)) continue;
       if (sp.out === false && !IN_ROWS.includes(r)) continue;
-      const rows = await readCols(ctx, sp.sheet, sp.first, sp.last, [sp.date, sp.amt, sp.row]);
+      const rows = (await readCols(ctx, sp.sheet, sp.first, sp.last, [sp.date, sp.amt, sp.row, "G"])).filter(x => String(x.G) !== "Not expected");
       const colIdx = k => k.charCodeAt(0) - 65;
       if (plain.length) {
         const hit = rows.filter(x => num(x[sp.date]) === d && plain.includes(Number(x[sp.row])) && (+x[sp.amt] || 0) !== 0);
