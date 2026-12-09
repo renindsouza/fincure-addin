@@ -15,9 +15,7 @@
   function ui() {
     const box = document.createElement("section");
     box.id = "srcBox"; box.className = "card";
-    box.innerHTML = `<div class="cardTitle">What makes up a Cash Flow amount?</div>
-      <div style="font-size:12px;color:#4b5563">Click an amount on the <b>Cash Flow</b> sheet, then press Show source. The sheet it comes from opens, filtered to just those rows.</div>
-      <label style="font-weight:400;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="srcClick" checked> Drill on click – clicking an amount opens its source</label>
+    box.innerHTML = `<div class="cardTitle">Source of a Cash Flow amount</div>
       <div class="row"><button id="srcGo" class="primary" style="margin-left:0">Show source</button><button id="srcBack" class="ghost small">Back to Cash Flow</button></div>
       <div id="srcOut" style="margin-top:8px;font-size:12px"></div>`;
     const rec = document.createElement("section");
@@ -45,7 +43,6 @@
     el("srcGo").onclick = () => run(false).catch(e => out(`<span style="color:#b91c1c">${e.message}</span>`));
     el("srcBack").onclick = () => clearAll().catch(e => out(e.message));
     recInit().catch(e => { el("recOut").innerHTML = `<span style="color:#b91c1c">${e.message}</span>`; });
-    hookClick();
   }
   const out = h => { el("srcOut").innerHTML = h; };
 
