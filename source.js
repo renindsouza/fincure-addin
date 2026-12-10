@@ -54,7 +54,7 @@
       await ctx.sync();
       if (cell.worksheet.name !== "Cash Flow") return out("Click an amount on the <b>Cash Flow</b> sheet first.");
       const r = cell.rowIndex + 1, c = cell.columnIndex + 1;
-      if (fromClick && (c < 3 || r < 7 || r > 35 || r === 18 || r === 19)) return;
+      if (fromClick && (c < 3 || r < 6 || r > 35 || r === 18 || r === 19)) return;
       if (c < 3) return out("Click an amount (a date column), not the line name.");
       LAST_CELL = cell.address;
       const cf = ctx.workbook.worksheets.getItem("Cash Flow");
@@ -63,6 +63,7 @@
       const amt = cf.getCell(r - 1, c - 1); amt.load("values");
       await ctx.sync();
       const line = String(lab.values[0][0] || "").trim(), d = dt.values[0][0], bankTo = bt.values[0][0], value = amt.values[0][0];
+      if (r === 6) return out(`<b>${line}</b> · ${dstr(d)} · Cash Flow shows <b>${money(value)}</b><br>EMIs and part payments marked received in the Financing Schedule on or before the bank statement date (up to 10 days back) that have no matched bank line yet. They drop out once their bank line is imported and matched. <b>Double-click the amount</b> to list them on the Drill sheet.`);
       if (![...IN_ROWS, ...OUT_ROWS].includes(r)) return out("Pick one line (EMIs, salaries, rent…). Totals and balances are made of the lines above them.");
       SOURCES = await findSources(ctx, r, d, bankTo);
       const head = `<b>${line}</b> · ${dstr(d)} · Cash Flow shows <b>${money(value)}</b>` + (d <= bankTo ? " (actual – bank)" : " (forecast)");
