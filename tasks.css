@@ -78,3 +78,6 @@ details.more .menu{flex-basis:100%;display:grid;gap:6px;margin-top:6px;padding:8
 #toast button{font-weight:700;font-size:12px;background:#fff;color:#14181f;border:0;border-radius:7px;padding:5px 10px;cursor:pointer}
 details.box>summary{cursor:pointer;font-weight:700}
 details.box[open]>summary{margin-bottom:6px}
+
+/* Aakash transfer card */
+.task.aak .acts input.num{width:96px;text-align:right;font-size:12px;padding:4px 6px}

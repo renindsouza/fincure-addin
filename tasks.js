@@ -1,4 +1,6 @@
-/* Fincure pane – Cash Flow "tasks" view: Overdue / Today / Tomorrow / Next 7 days from Payments, Personal Payments and Receipts.
+/* Fincure pane – Cash Flow "tasks" view: Overdue / Today / Tomorrow / Next 7 days from Payments, Personal Payments and Receipts,
+   plus the automatic "Transfer to Aakash" for his bills (Cash Flow row 34), whose amount can be set for a day (a Payments row,
+   key AAK:…, that replaces the bills amount for that day only).
    Loaded last; lays the Cash Flow pane out as tabs (Tasks · Add · Source). */
 "use strict";
 (function () {
@@ -11,6 +13,9 @@
   const dlab = s => fromSerial(s).toLocaleDateString("en-GB", {weekday: "short", day: "2-digit", month: "short"});
   const tS = () => serial(todayD());
   const LSKEY = "fincureCF.changes";
+  const AAK = "Transfers to Aakash";
+  const colL = n => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = (n - m - 1) / 26; } return s; };
+  const numIn = v => +String(v || "").replace(/[, ]/g, "");
   let ITEMS = [], BANKTO = null, BUSY = false, toastT = null;
 
   /* ---------- read ---------- */
@@ -23,20 +28,31 @@
         if (w.isNullObject) { rs.push(null); continue; }
         const r = w.getRange(`A5:O${last}`); r.load("values"); rs.push(r);
       }
-      const bt = ctx.workbook.names.getItemOrNullObject("BankTo"); await ctx.sync();
+      const bt = ctx.workbook.names.getItemOrNullObject("BankTo");
+      const cw = ctx.workbook.worksheets.getItemOrNullObject("Cash Flow"); await ctx.sync();
       let btr = null; if (!bt.isNullObject) { btr = bt.getRange(); btr.load("values"); }
+      let cfD = null, cfB = null;
+      if (!cw.isNullObject) { cfD = cw.getRange("C3:EV3"); cfB = cw.getRange("C34:EV34"); cfD.load("values"); cfB.load("values"); }
       await ctx.sync();
       BANKTO = btr && typeof btr.values[0][0] === "number" ? btr.values[0][0] : null;
       ITEMS = [];
       SHEETS.forEach(([s, , kind], k) => { if (rs[k]) rs[k].values.forEach((v, i) => {
-        const a = v[0]; if (typeof a !== "number" || !(+v[5] > 0)) return;
+        const a = v[0], aak = kind === "out" && String(v[2]) === AAK && String(v[11] || "").startsWith("AAK:");
+        if (typeof a !== "number" || !(+v[5] > 0 || (aak && v[5] !== "" && +v[5] === 0))) return;   // a 0 set for Aakash still shows
         if (String(v[10]).trim() !== "" || String(v[14]) === "In bank") return;      // ticked or already in the bank
         if (a > until) return;
         if (kind === "pers" && a < t) return;                                         // personal bills: not carried as overdue
         if (kind === "out" && String(v[1]) === "Personal" && a < t) return;
         ITEMS.push({sheet: s, row: 5 + i, kind, date: a, ent: String(v[1] || ""), cat: String(v[2] || ""), payee: String(v[3] || ""),
-          det: String(v[4] || ""), amt: +v[5], mode: String(v[6] || ""), bank: String(v[8] || ""), key: String(v[11] || "")});
+          det: String(v[4] || ""), amt: +v[5], mode: String(v[6] || ""), bank: String(v[8] || ""), key: String(v[11] || ""), aak});
       }); });
+      // automatic transfer to Aakash for his bills (Cash Flow row 34 is 0 on a day that already has an amount set)
+      if (cfD && cfB) cfD.values[0].forEach((d, j) => {
+        const b = +cfB.values[0][j] || 0;
+        if (typeof d !== "number" || d < t || d > until || b <= 0.005 || (BANKTO != null && d <= BANKTO)) return;
+        ITEMS.push({sheet: "Cash Flow", auto: true, col: j, row: 22, kind: "out", date: d, ent: "Company", cat: AAK, payee: "Transfer to Aakash",
+          det: `his bills due by ${dlab(nextWork(d))}`, amt: b, mode: "", bank: "", key: ""});
+      });
     });
     ITEMS.sort((x, y) => x.date - y.date || (x.kind === "in" ? -1 : 1) - (y.kind === "in" ? -1 : 1) || y.amt - x.amt);
     render();
@@ -45,8 +61,14 @@
   /* ---------- draw ---------- */
   function card(it, i) {
     const t = tS(), sign = it.kind === "in" ? "+" : "−";
+    if (it.auto) return `<div class="task out aak" data-i="${i}">
+      <div class="tt" data-a="goto" title="Show it on the Cash Flow">Transfer to Aakash</div>
+      <div class="amt out">−${money(it.amt)}</div>
+      <div class="ts">Automatic – ${esc(it.det)} (Personal Payments). If he'll take a different amount, set it here: it replaces this for ${esc(dlab(it.date))} only.</div>
+      <div class="acts"><span class="hint">He'll take</span><input class="num aSet" inputmode="decimal" placeholder="${money(it.amt)}">
+        <button class="btn done-main" data-a="aset">Set</button><button class="btn post" data-a="anone" title="He takes nothing this day">Nothing</button></div></div>`;
     const late = it.date < t ? `<span class="late">${t - it.date} day${t - it.date > 1 ? "s" : ""} late</span>` : "";
-    const pers = (it.kind === "pers" ? `<span class="tag">Personal</span>` : "") + (it.mode === "Not expected" ? `<span class="tag" style="background:var(--bg);color:var(--muted)">Unpaid · not in forecast</span>` : "");
+    const pers = (it.aak ? `<span class="tag">Set for Aakash · replaces his bills</span>` : "") + (it.kind === "pers" ? `<span class="tag">Personal</span>` : "") + (it.mode === "Not expected" ? `<span class="tag" style="background:var(--bg);color:var(--muted)">Unpaid · not in forecast</span>` : "");
     const sub = [it.cat, it.det].filter(Boolean).join(" – ");
     const where = `${it.sheet} row ${it.row}${it.mode ? " · " + it.mode : ""}${it.bank ? " · " + it.bank : ""}`;
     const y = prevWork(t);
@@ -64,6 +86,8 @@
           <div class="mr">Actual amount <input class="num aAmt" inputmode="decimal" placeholder="${money(it.amt)}"><span class="hint">(used with any Done)</span></div>
           <div class="mr">Move <input class="days nDays" type="number" min="1" max="365" value="2"> days <button class="btn post" data-a="plus">Move</button></div>
           <div class="mr">Move to <input type="date" class="dTo"><button class="btn post" data-a="to">Move</button></div>
+          <div class="mr">New amount <input class="num cAmt" inputmode="decimal" placeholder="${money(it.amt)}"><button class="btn" data-a="chg">Change</button><span class="hint">(still to be paid)</span></div>
+          ${it.aak ? `<div class="mr"><button class="btn post" data-a="arm">Back to his bills</button><span class="hint">removes this amount</span></div>` : ""}
         </div></details>
       </div></div>`;
   }
@@ -105,6 +129,20 @@
       const b = ev.target.closest("[data-a]"); if (!b || b.tagName === "SUMMARY") return;
       const it = ITEMS[+div.dataset.i], a = b.dataset.a;
       if (a === "goto") return gotoRow(it).catch(e => toast(e.message, true));
+      const fail = e => { toast(e.message, true); loadTasks().catch(() => {}); };
+      const busy = () => { div.classList.add("saving"); div.querySelectorAll("button").forEach(x => x.disabled = true); };
+      if (a === "aset" || a === "anone") {
+        let n = 0;
+        if (a === "aset") { const v = (div.querySelector(".aSet") || {}).value || ""; n = numIn(v); if (String(v).trim() === "" || !(n >= 0)) return toast("Type the amount Aakash will take.", true); }
+        busy(); return setAakash(it, n).catch(fail);
+      }
+      if (a === "chg") {
+        const v = (div.querySelector(".cAmt") || {}).value || "", n = numIn(v);
+        if (String(v).trim() === "" || !(n >= 0) || (n === 0 && !it.aak)) return toast("Type the new amount.", true);
+        if (Math.abs(n - it.amt) < 0.005) return toast("That is the same amount.", true);
+        busy(); return changeAmt(it, n).catch(fail);
+      }
+      if (a === "arm") { busy(); return removeRow(it).catch(fail); }
       const amtTxt = (div.querySelector(".aAmt") || {}).value || "", amtNew = +String(amtTxt).replace(/[, ]/g, "");
       let nd = null, done = false;
       if (a === "done") { nd = t; done = true; }
@@ -183,7 +221,71 @@
     await loadTasks();
     try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
   }
+  async function afterWrite(u) {
+    if ($("undo")) $("undo").disabled = false;
+    save(); renderLog(); toast("✓ " + u.label, false, u);
+    await loadTasks();
+    try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
+  }
+  async function setAakash(it, n) {                       // new Payments row that replaces his bills for that day
+    if (BUSY) return; BUSY = true;
+    try {
+      let u;
+      await Excel.run(async ctx => {
+        const row = await firstEmpty(ctx, "Payments", 5, 1996, ["A", "F"]);
+        if (!row) throw new Error("Payments is full.");
+        const snap = await snapR1C1(ctx, "Payments", `A${row}:L${row}`);
+        const ws = ctx.workbook.worksheets.getItem("Payments");
+        const det = `Set from pane – his bills ${money(it.amt)} due by ${fmt(fromSerial(nextWork(it.date)))}`;
+        const key = "AAK:" + iso(fromSerial(it.date)).replace(/-/g, "") + ":" + Date.now().toString(36).toUpperCase();
+        ws.getRange(`A${row}:G${row}`).values = [[it.date, "Company", AAK, "Aakash", det, n, "Bank Transfer"]];
+        ws.getRange(`A${row}`).numberFormat = [["dd-mmm-yy"]];
+        ws.getRange(`K${row}:L${row}`).values = [["", key]];
+        await ctx.sync();
+        u = {label: `Aakash ${dlab(it.date)}: ${money(n)} instead of ${money(it.amt)}`, where: `Payments row ${row}`, at: Date.now(),
+          writes: [snap], cf: [{snap, sig: {date: it.date, payee: "Aakash", key, det, amt: n}}]};
+        UNDO.push(u);
+      });
+      await afterWrite(u);
+    } finally { BUSY = false; }
+  }
+  async function changeAmt(it, n) {                       // new planned amount, row stays open
+    if (BUSY) return; BUSY = true;
+    try {
+      let u;
+      await Excel.run(async ctx => {
+        const {ws, r} = await findRow(ctx, it);
+        const snap = await snapR1C1(ctx, it.sheet, `A${r}:L${r}`);
+        const det = (it.det + ` · was ${money(it.amt)}`).trim();
+        ws.getRange(`E${r}:F${r}`).values = [[det, n]];
+        await ctx.sync();
+        u = {label: `${it.payee || it.cat} ${dlab(it.date)}: ${money(n)} (was ${money(it.amt)})`, where: `${it.sheet} row ${r}`, at: Date.now(),
+          writes: [snap], cf: [{snap, sig: {date: it.date, payee: it.payee, key: it.key, det, amt: n}}]};
+        UNDO.push(u);
+      });
+      await afterWrite(u);
+    } finally { BUSY = false; }
+  }
+  async function removeRow(it) {                          // Aakash amount removed: the day goes back to his bills
+    if (BUSY) return; BUSY = true;
+    try {
+      let u;
+      await Excel.run(async ctx => {
+        const {ws, r} = await findRow(ctx, it);
+        const snap = await snapR1C1(ctx, it.sheet, `A${r}:L${r}`);
+        ws.getRange(`A${r}:I${r}`).clear("Contents"); ws.getRange(`K${r}:L${r}`).clear("Contents");   // J is the State formula – keep it
+        await ctx.sync();
+        u = {label: `Aakash ${dlab(it.date)}: back to his bills (removed ${money(it.amt)})`, where: `${it.sheet} row ${r}`, at: Date.now(),
+          writes: [snap], cf: [{snap, sig: {date: "", payee: "", key: "", det: "", amt: 0}}]};
+        UNDO.push(u);
+      });
+      await afterWrite(u);
+    } finally { BUSY = false; }
+  }
   async function gotoRow(it) {
+    if (it.auto) return Excel.run(async ctx => {
+      const ws = ctx.workbook.worksheets.getItem("Cash Flow"); ws.activate(); ws.getRange(`${colL(3 + it.col)}22`).select(); await ctx.sync();
+    });
     await Excel.run(async ctx => {
       const {ws, r} = await findRow(ctx, it);
       ws.activate(); ws.getRange(`A${r}:L${r}`).select(); await ctx.sync();
@@ -249,6 +351,7 @@
     if (foot) { foot.querySelector("details").innerHTML = `<summary>How it works</summary>
       <p><b>Tasks</b> lists Payments, Personal Payments and Receipts rows that are not ticked and not yet matched to the bank: anything overdue, today, the next working day and the next 7 days.</p>
       <p><b>✓ Paid / Received today</b> ticks the row and keeps today's date. <b>⋯</b> has Done on another day, the actual amount, and Move by days or to a date. Moving changes the row's date, so the Cash Flow moves with it.</p>
+      <p><b>Transfer to Aakash</b> shows his bills due the next working day. If he'll take more or less, type the amount and press <b>Set</b> (or <b>Nothing</b>): it replaces his bills for that day only. To change it later use <b>⋯ › New amount</b>, or <b>Back to his bills</b>.</p>
       <p><b>+ Add</b>: type what happened – a planned row that matches is moved; otherwise the form below is filled in for you.</p>
       <p><b>Source</b>: click an amount on the Cash Flow sheet, then Show source (or double-click the amount).</p>`; vSrc.append(foot); }
     // old pieces not needed in this layout
