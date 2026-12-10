@@ -16,7 +16,7 @@
   const AAK = "Transfers to Aakash";
   const colL = n => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = (n - m - 1) / 26; } return s; };
   const numIn = v => +String(v || "").replace(/[, ]/g, "");
-  let ITEMS = [], BANKTO = null, BUSY = false, toastT = null;
+  let ITEMS = [], BANKTO = null, BUSY = false, toastT = null, AK = null;
 
   /* ---------- read ---------- */
   async function loadTasks() {
@@ -219,12 +219,14 @@
     if ($("undo")) $("undo").disabled = !UNDO.length;
     save(); renderLog(); toast("↶ Undone: " + u.label);
     await loadTasks();
+    try { await aakLoad(); } catch (e) {}
     try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
   }
   async function afterWrite(u) {
     if ($("undo")) $("undo").disabled = false;
     save(); renderLog(); toast("✓ " + u.label, false, u);
     await loadTasks();
+    try { await aakLoad(); } catch (e) {}
     try { if (typeof loadRows === "function") await loadRows(); } catch (e) {}
   }
   async function setAakash(it, n) {                       // new Payments row that replaces his bills for that day
@@ -282,6 +284,37 @@
       await afterWrite(u);
     } finally { BUSY = false; }
   }
+  /* ---------- Transfer to Aakash on any date ---------- */
+  async function aakLoad() {
+    const info = $("akInfo"); if (!info || !$("akDate").value) return;
+    const d = serial(new Date($("akDate").value + "T00:00:00"));
+    await Excel.run(async ctx => {
+      const cw = ctx.workbook.worksheets.getItem("Cash Flow");
+      const D = cw.getRange("C3:EV3"), R = cw.getRange("C22:EV22"), B = cw.getRange("C34:EV34"), P = ctx.workbook.worksheets.getItem("Payments").getRange("A5:L1996");
+      [D, R, B, P].forEach(x => x.load("values")); await ctx.sync();
+      const j = D.values[0].indexOf(d), rows = [];
+      P.values.forEach((p, i) => { if (p[0] === d && String(p[2]) === AAK && String(p[11] || "").startsWith("AAK:") && String(p[10]).trim() === "")
+        rows.push({sheet: "Payments", row: 5 + i, kind: "out", date: d, ent: "Company", cat: AAK, payee: String(p[3] || ""), det: String(p[4] || ""), amt: +p[5] || 0, mode: String(p[6] || ""), bank: "", key: String(p[11] || ""), aak: true}); });
+      AK = {d, inCF: j >= 0, cf: j >= 0 ? +R.values[0][j] || 0 : 0, bills: j >= 0 ? +B.values[0][j] || 0 : 0, rows};
+    });
+    const past = BANKTO != null && d <= BANKTO;
+    if (past) info.innerHTML = `On or before the bank statement (${esc(dlab(BANKTO))}) the Cash Flow shows the bank: <b>${money(AK.cf)}</b>.`;
+    else if (!AK.inCF) info.textContent = "That date is outside the Cash Flow.";
+    else if (AK.rows.length) info.innerHTML = `Set by you: <b>${money(AK.rows.reduce((a, r) => a + r.amt, 0))}</b> (replaces his bills this day)`;
+    else info.innerHTML = AK.bills > 0 ? `Automatic – his bills due by ${esc(dlab(nextWork(d)))}: <b>${money(AK.bills)}</b>` : `Nothing planned for him this day.`;
+    $("akSet").disabled = past || !AK.inCF; $("akBack").hidden = !AK.rows.length || past;
+    $("akAmt").placeholder = money(AK.rows.length ? AK.rows[0].amt : AK.bills);
+  }
+  async function aakSet() {
+    if (!AK) await aakLoad();
+    const v = $("akAmt").value, n = numIn(v);
+    if (String(v).trim() === "" || !(n >= 0)) return toast("Type the amount Aakash will take (0 if nothing).", true);
+    if (AK.rows.length) {
+      if (Math.abs(n - AK.rows[0].amt) < 0.005) return toast("That is already the amount.", true);
+      await changeAmt(AK.rows[0], n);
+    } else await setAakash({date: AK.d, amt: AK.bills}, n);
+    $("akAmt").value = "";
+  }
   async function gotoRow(it) {
     if (it.auto) return Excel.run(async ctx => {
       const ws = ctx.workbook.worksheets.getItem("Cash Flow"); ws.activate(); ws.getRange(`${colL(3 + it.col)}22`).select(); await ctx.sync();
@@ -323,7 +356,7 @@
   /* ---------- layout ---------- */
   function tab(name) {
     ["tasks", "add", "src"].forEach(n => { $("v-" + n).hidden = n !== name; $("t-" + n).setAttribute("aria-selected", n === name); });
-    if (name === "tasks") loadTasks().catch(e => toast(e.message, true));
+    if (name === "tasks") loadTasks().then(() => aakLoad()).catch(e => toast(e.message, true));
   }
   function build() {
     if ($("v-tasks")) return;
@@ -337,6 +370,10 @@
     const mk = (id, hidden) => { const v = document.createElement("div"); v.id = id; v.className = "view"; v.hidden = hidden; msgEl.after(v); return v; };
     const vSrc = mk("v-src", true), vAdd = mk("v-add", true), vT = mk("v-tasks", false);
     vT.innerHTML = `<div class="row" id="tkUndoBar" hidden style="margin:0"><button class="btn post" id="tkUndoLast">↶ Undo last change</button><span class="hint" id="tkUndoWhat" style="flex:1"></span></div>
+      <div class="box" id="akBox"><div class="cardTitle">Transfer to Aakash</div>
+        <div class="akrow">Date <input type="date" id="akDate"><span class="hint" id="akInfo"></span></div>
+        <div class="akrow">He'll take <input id="akAmt" inputmode="decimal"><button class="btn done-main" id="akSet">Set</button><button class="btn post" id="akBack" hidden>Back to his bills</button></div>
+        <p class="hint" style="margin:4px 0 0">Pick any date. The amount replaces his bills for that day only.</p></div>
       <div class="sumline" id="tkSum">Loading…</div><div id="tkList"></div>
       <div class="box"><div class="cardTitle" style="margin-bottom:6px">Changes made from this pane today</div><div class="log" id="tkLog"></div>
       <p class="hint" style="margin:6px 0 0">Undo puts the row back exactly as it was. Financing Schedule items are not listed here. Click a name to jump to its row.</p></div>`;
@@ -351,7 +388,7 @@
     if (foot) { foot.querySelector("details").innerHTML = `<summary>How it works</summary>
       <p><b>Tasks</b> lists Payments, Personal Payments and Receipts rows that are not ticked and not yet matched to the bank: anything overdue, today, the next working day and the next 7 days.</p>
       <p><b>✓ Paid / Received today</b> ticks the row and keeps today's date. <b>⋯</b> has Done on another day, the actual amount, and Move by days or to a date. Moving changes the row's date, so the Cash Flow moves with it.</p>
-      <p><b>Transfer to Aakash</b> shows his bills due the next working day. If he'll take more or less, type the amount and press <b>Set</b> (or <b>Nothing</b>): it replaces his bills for that day only. To change it later use <b>⋯ › New amount</b>, or <b>Back to his bills</b>.</p>
+      <p><b>Transfer to Aakash</b> shows his bills due the next working day. If he'll take more or less, type the amount and press <b>Set</b> (or <b>Nothing</b>): it replaces his bills for that day only. For any other date use the <b>Transfer to Aakash</b> box at the top: pick the date, type the amount, <b>Set</b>. To change it later use <b>⋯ › New amount</b>, or <b>Back to his bills</b>.</p>
       <p><b>+ Add</b>: type what happened – a planned row that matches is moved; otherwise the form below is filled in for you.</p>
       <p><b>Source</b>: click an amount on the Cash Flow sheet, then Show source (or double-click the amount).</p>`; vSrc.append(foot); }
     // old pieces not needed in this layout
@@ -359,10 +396,15 @@
     if ($("todayBox")) $("todayBox").hidden = true;
     const T = document.createElement("div"); T.id = "toast"; T.hidden = true; document.body.append(T);
     $("t-tasks").onclick = () => tab("tasks"); $("t-add").onclick = () => tab("add"); $("t-src").onclick = () => tab("src");
-    $("t-ref").onclick = () => { loadTasks().then(() => toast("Read the workbook again.")).catch(e => toast(e.message, true)); try { if (typeof loadRows === "function") loadRows(); } catch (e) {} };
+    $("t-ref").onclick = () => { loadTasks().then(() => aakLoad()).then(() => toast("Read the workbook again.")).catch(e => toast(e.message, true)); try { if (typeof loadRows === "function") loadRows(); } catch (e) {} };
     $("tkUndoLast").onclick = () => { const u = UNDO.filter(x => x.cf).pop(); if (u) undoEntry(u).catch(e => toast(e.message, true)); };
     restore(); renderLog();
-    loadTasks().catch(e => { $("tkSum").textContent = e.message; });
+    $("akDate").value = iso(todayD());
+    $("akDate").onchange = () => aakLoad().catch(e => toast(e.message, true));
+    const akBusy = (f) => { if (BUSY) return; ["akSet", "akBack"].forEach(i => $(i).disabled = true); f().catch(e => toast(e.message, true)).finally(() => aakLoad().catch(() => {})); };
+    $("akSet").onclick = () => akBusy(aakSet);
+    $("akBack").onclick = () => akBusy(async () => { if (AK && AK.rows.length) await removeRow(AK.rows[0]); });
+    loadTasks().then(() => aakLoad()).catch(e => { $("tkSum").textContent = e.message; });
   }
 
   /* ---------- hooks: other parts of the pane call these ---------- */
